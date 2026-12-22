@@ -11,7 +11,6 @@
  *              interface implementations as «implements» edges
  *   flows      mermaid sequence diagrams from entry functions through the call graph, in
  *              source order; a call through an interface fans out into `alt` branches
- *   contracts  exported members of every node with checker-printed signatures
  *
  * Usage: node extract.js --config <file.json>   (arch-lens writes that file; see cli.py)
  * TypeScript is resolved from the workspace itself; nothing is installed.
@@ -381,51 +380,18 @@ class Extractor {
     }
   }
 
-  exportsOf(sf) {
-    const rel = relOf(sf.fileName);
+  exportedNames(sf) {
     let moduleSymbol;
     try { moduleSymbol = this.checker.getSymbolAtLocation(sf); } catch (error) { return []; }
     if (!moduleSymbol) return [];
-    const out = [];
+    const names = [];
     for (let symbol of this.checker.getExportsOfModule(moduleSymbol)) {
       if (symbol.flags & ts.SymbolFlags.Alias) {
         try { symbol = this.checker.getAliasedSymbol(symbol); } catch (error) { continue; }
       }
-      const decl = (symbol.declarations || [])[0];
-      if (!decl) continue;
-      const declSf = decl.getSourceFile();
-      const declRel = relOf(declSf.fileName);
-      const entry = {
-        name: symbol.getName(),
-        kind: ts.isInterfaceDeclaration(decl) ? 'interface' : ts.isTypeAliasDeclaration(decl) ? 'type' : ts.isClassDeclaration(decl) ? 'class' : ts.isEnumDeclaration(decl) ? 'enum' : 'value',
-        reexport: declRel !== rel ? declRel : null,
-        changed: intersects(this.ranges[declRel] || [], this.lineOf(declSf, decl.getStart(declSf)), this.lineOf(declSf, decl.getEnd())),
-        signature: '',
-        members: [],
-      };
-      try {
-        if (entry.kind === 'interface') {
-          for (const member of decl.members) {
-            if (!member.name) continue;
-            const memberSymbol = this.checker.getSymbolAtLocation(member.name);
-            const type = memberSymbol ? this.checker.getTypeOfSymbolAtLocation(memberSymbol, member) : null;
-            entry.members.push({
-              name: member.name.getText(declSf),
-              signature: type ? truncate(this.checker.typeToString(type, member, ts.TypeFormatFlags.NoTruncation), 150) : '',
-              changed: intersects(this.ranges[declRel] || [], this.lineOf(declSf, member.getStart(declSf)), this.lineOf(declSf, member.getEnd())),
-            });
-          }
-        } else if (entry.kind === 'value' || entry.kind === 'class') {
-          entry.signature = truncate(this.checker.typeToString(this.checker.getTypeOfSymbolAtLocation(symbol, decl), decl, ts.TypeFormatFlags.NoTruncation), 170);
-        } else if (entry.kind === 'type') {
-          entry.signature = truncate(this.checker.typeToString(this.checker.getDeclaredTypeOfSymbol(symbol), decl, ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.InTypeAlias), 170);
-        }
-      } catch (error) {
-        entry.signature = '';
-      }
-      out.push(entry);
+      if ((symbol.declarations || []).length) names.push(symbol.getName());
     }
-    return out;
+    return names;
   }
 }
 
@@ -458,7 +424,7 @@ function buildGraph(extractor, seeds, deltaSources, sfByRel) {
   for (const rel of nodes.keys()) {
     const sf = sfByRel.get(rel);
     if (!sf) continue;
-    for (const ex of extractor.exportsOf(sf)) exportNames.add(ex.name);
+    for (const name of extractor.exportedNames(sf)) exportNames.add(name);
     exportNames.add(shortName(rel).replace(/\.[jt]sx?$/, ''));
   }
   const names = [...exportNames].filter((n) => n.length > 2).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
@@ -890,18 +856,8 @@ function main() {
   const graph = buildGraph(extractor, seeds, deltaSources, sfByRel);
   const flows = buildFlows(extractor, graph, seeds);
 
-  const contracts = {};
-  const functionsByFile = {};
-  for (const node of graph.nodes) {
-    const sf = sfByRel.get(node.id);
-    if (sf) contracts[node.id] = extractor.exportsOf(sf);
-  }
-  for (const fn of extractor.functions.values()) {
-    if (!graph.nodes.some((n) => n.id === fn.file)) continue;
-    (functionsByFile[fn.file] = functionsByFile[fn.file] || []).push({key: fn.key, changed: fn.changed, exported: fn.exported, startLine: fn.startLine, endLine: fn.endLine, params: fn.params});
-  }
   const nodes = graph.nodes.map((n) => ({...n, changed: Boolean(ranges[n.id] && ranges[n.id].length), inDelta: deltaSources.includes(n.id)}));
-  const out = {nodes, edges: graph.edges, flows, contracts, functionsByFile, collapsedCallers: graph.collapsedCallers, hubs: graph.hubs};
+  const out = {nodes, edges: graph.edges, flows, collapsedCallers: graph.collapsedCallers, hubs: graph.hubs};
   fs.writeFileSync(cfg.out, JSON.stringify(out));
   console.error(`[arch-lens:ts] ${nodes.length} nodes, ${graph.edges.length} edges, ${flows.length} flows in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 }

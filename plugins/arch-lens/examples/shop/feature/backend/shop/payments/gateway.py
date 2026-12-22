@@ -17,3 +17,7 @@ def refund(charge_id: str, amount: int, reason: str) -> str:
         json={"charge": charge_id, "amount": amount, "reason": reason},
     )
     return response.json()["id"]
+
+
+def refund_status(refund_id: str) -> str:
+    return requests.get(f"{PAYMENT_GATEWAY_URL}/refunds/{refund_id}").json()["status"]

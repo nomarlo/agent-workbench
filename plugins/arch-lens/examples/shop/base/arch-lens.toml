@@ -4,8 +4,8 @@
 name = "shop"
 base = "main"
 
-# Lanes, top to bottom. A dependency may point down (lower rank to higher rank) or stay in
-# its lane; an import or call that points up is drawn red as a layer violation.
+# Layers, top to bottom. A dependency may point down (lower rank to higher rank) or stay in
+# its layer; an import or call that points up is reported as a layer violation.
 [[layers]]
 name = "web app"
 paths = ["web/app/**"]
@@ -19,6 +19,11 @@ rank = 1
 [[layers]]
 name = "views"
 paths = ["backend/**/views.py", "backend/**/views/**"]
+rank = 0
+
+[[layers]]
+name = "commands"
+paths = ["backend/**/commands/**"]
 rank = 0
 
 # No rank: exempt from the check. Tasks call services, and services enqueue tasks.
@@ -38,12 +43,12 @@ rank = 2
 
 [[layers]]
 name = "adapters"
-paths = ["backend/**/gateway.py", "backend/**/clients/**"]
+paths = ["backend/**/gateway.py", "backend/**/*ledger.py", "backend/**/clients/**"]
 rank = 3
 
 [[layers]]
 name = "models"
-paths = ["backend/**/models.py", "backend/**/models/**"]
+paths = ["backend/**/models.py", "backend/**/models/**", "backend/**/orm.py"]
 rank = 4
 
 [groups]
@@ -58,10 +63,7 @@ ignore_imports = ["shop.core"]
 db_label = "Postgres"
 queue_label = "task queue"
 http_label = "payment gateway"
-
-[[externals]]
-label = "Payment gateway (HTTP)"
-all = ['PAYMENT_GATEWAY_URL']
+command_label = "nightly job"
 
 [typescript]
 root = "web"

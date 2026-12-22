@@ -1,7 +1,8 @@
 # Add refunds
 
 Customers can refund a paid order from the order page within 30 days. The backend asks the
-payment gateway for the refund, records it, and notifies the customer.
+payment gateway for the refund, records it, and notifies the customer. A nightly job settles
+the refunds the gateway has paid out.
 
 ## Changes by layer
 
@@ -9,7 +10,13 @@ payment gateway for the refund, records it, and notifies the customer.
 |---|---|---|
 | backend views | `orders/views.py` | new `RefundView.post` |
 | backend services | `orders/services.py` | new `refund_order`, the refund window |
-| backend adapters | `payments/gateway.py` | new `refund` call to the gateway |
+| backend adapters | `payments/gateway.py` | new `refund` and `refund_status` calls to the gateway |
+| backend adapters | `payments/ledger.py`, `payments/sql_ledger.py` | the `RefundLedger` port and its SQL implementation |
+| backend services | `payments/services.py` | new `ReconcileRefunds` |
+| backend package | `payments/__init__.py` | exports `RefundLedger` |
+| backend commands | `commands/reconcile_refunds.py` | the nightly job |
+| backend models | `payments/orm.py` | new `refund_entries`, `payments` gets a refunded amount |
+| backend | `payments/manual_refunds.py` | delete: nobody works through a list any more |
 | backend models | `orders/models.py` | new `Refund`, `Order.is_refundable` |
 | backend services | `orders/emails.py` | refund confirmation email body |
 | web | `api/src/client.ts`, `api/src/payments.ts` | `refundOrder`, the `PaymentMethod` port |
@@ -52,6 +59,24 @@ def refund_confirmation(refund: Refund) -> str: ...
 ```ts
 export async function requestRefund(orderId: number, amount: number, method: PaymentMethod): Promise<string | null>
 ```
+
+`payments/orm.py`
+
+```python
+class RefundEntryRow(Base):
+    __tablename__ = "refund_entries"
+    id: Mapped[int]
+    payment_id: Mapped[int]
+    gateway_ref: Mapped[str]
+    reason: Mapped[str | None]
+    settled: Mapped[bool]
+    # ix_refund_entries_open on gateway_ref, where not settled
+```
+
+## Migration
+
+One revision creates `refund_entries` and adds `payments.refunded_cents` with a server default
+of 0, so the table is never rewritten.
 
 ## Planned flows
 

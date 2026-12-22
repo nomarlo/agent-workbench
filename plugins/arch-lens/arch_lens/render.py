@@ -9,42 +9,10 @@ import subprocess
 import sys
 import tempfile
 from importlib import resources
+from pathlib import Path
 
-from arch_lens.members import sanitize_mermaid
-
-
-def class_diagram(model: dict) -> str:
-    lines = ["classDiagram", "direction TB"]
-    class_names: dict[str, str] = {}
-    plan_only = model["plan_only"]
-    for lane in model["lanes"]:
-        lane_nodes = [
-            n for n in model["nodes"]
-            if n["layer"] == lane
-            and n["build"] != "external"
-            and (n["build"] != "missing" or plan_only or n.get("planned_members"))
-        ]
-        if not lane_nodes:
-            continue
-        lines.append(f"namespace {re.sub(r'[^A-Za-z0-9_]', '_', lane).title()} {{")
-        for node in lane_nodes:
-            name = re.sub(r"\W", "_", node["label"].rsplit(".", 1)[0]) + "_" + node["id"]
-            class_names[node["id"]] = name
-            lines.append(f'    class {name}["{sanitize_mermaid(node["label"])}"] {{')
-            stereotype = f"planned · {node['group']}" if node["build"] == "missing" else node["group"]
-            lines.append(f"        <<{sanitize_mermaid(stereotype)}>>")
-            members = (node.get("planned_members") or node["members"]) if plan_only or node["build"] == "missing" else node["members"]
-            for member in members:
-                lines.append(f"        {sanitize_mermaid(member)}")
-            lines.append("    }")
-        lines.append("}")
-    for edge in model["edges"]:
-        if edge["f"] in class_names and edge["t"] in class_names:
-            label = sanitize_mermaid(edge["label"])[:40].replace(":", " ") if edge["label"] else ""
-            lines.append(
-                f"{class_names[edge['f']]} ..> {class_names[edge['t']]}" + (f" : {label}" if label else "")
-            )
-    return "\n".join(lines)
+# reported on stdout and in --json; the page does not draw them
+NOT_ON_THE_PAGE = {"nodes", "edges", "violations", "deletions"}
 
 
 def _json_for_script(value) -> str:
@@ -61,6 +29,7 @@ def check_inline_scripts(html: str):
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as handle:
             handle.write(script)
         result = subprocess.run([node, "--check", handle.name], capture_output=True, text=True)
+        Path(handle.name).unlink(missing_ok=True)
         if result.returncode != 0:
             print(f"[arch-lens] the emitted script has a syntax error:\n{result.stderr}", file=sys.stderr)
             raise SystemExit(2)
@@ -68,10 +37,11 @@ def check_inline_scripts(html: str):
 
 def render_html(model: dict) -> str:
     template = resources.files("arch_lens").joinpath("templates/viewer.html").read_text(encoding="utf-8")
-    html = (
-        template.replace("__TITLE__", f"Arch Lens · {model['slug']}".replace("<", "&lt;"))
-        .replace("__CLASS_MERMAID__", _json_for_script(class_diagram(model)))
-        .replace("__DATA__", _json_for_script(model))
-    )
+    values = {
+        "__TITLE__": f"Arch Lens · {model['slug']}".replace("&", "&amp;").replace("<", "&lt;"),
+        "__DATA__": _json_for_script({key: value for key, value in model.items() if key not in NOT_ON_THE_PAGE}),
+    }
+    # one pass: a plan or a sketch may contain a placeholder's text
+    html = re.sub("|".join(values), lambda match: values[match.group(0)], template)
     check_inline_scripts(html)
     return html

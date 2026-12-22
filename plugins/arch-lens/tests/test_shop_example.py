@@ -15,18 +15,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
 
-from build_demo import SHOP, build_shop_repo, run_arch_lens  # noqa: E402
+from build_demo import build_shop_repo, run_arch_lens  # noqa: E402
 
 PLAN = "docs/plans/add-refunds.md"
+RECONCILE = "python -m shop.commands.reconcile_refunds"
 
 
 class ShopExample(unittest.TestCase):
+    stdout: dict[int, str] = {}
+
     @classmethod
     def setUpClass(cls):
         cls.scratch = tempfile.TemporaryDirectory()
         cls.repo = build_shop_repo(Path(cls.scratch.name) / "shop")
         cls.typescript_available = (cls.repo / "web" / "node_modules" / "typescript").is_dir()
-        cls.built = cls._model("--plan", PLAN, "--findings", str(SHOP / "review-findings.json"))
+        cls.built = cls._model("--plan", PLAN)
         cls.plan_only = cls._model("--plan", PLAN, "--plan-only")
 
     @classmethod
@@ -39,6 +42,7 @@ class ShopExample(unittest.TestCase):
         completed = run_arch_lens(cls.repo, *args, "--json", str(out), "--out", str(out.with_suffix(".html")))
         if completed.returncode != 0:
             raise AssertionError(completed.stderr)
+        cls.stdout[len(args)] = completed.stdout
         return json.loads(out.read_text())
 
     def node(self, model: dict, suffix: str) -> dict:
@@ -53,11 +57,17 @@ class ShopExample(unittest.TestCase):
     def test_the_delta_is_measured_against_the_merge_base(self):
         changed = sorted(n["path"] for n in self.built["nodes"] if n["build"] == "changed")
         expected = [
+            "backend/shop/commands/reconcile_refunds.py",
             "backend/shop/orders/models.py",
             "backend/shop/orders/money.py",
             "backend/shop/orders/services.py",
             "backend/shop/orders/views.py",
+            "backend/shop/payments/__init__.py",
             "backend/shop/payments/gateway.py",
+            "backend/shop/payments/ledger.py",
+            "backend/shop/payments/orm.py",
+            "backend/shop/payments/services.py",
+            "backend/shop/payments/sql_ledger.py",
             "web/api/src/client.ts",
             "web/api/src/payments.ts",
             "web/app/src/refundButton.ts",
@@ -86,18 +96,10 @@ class ShopExample(unittest.TestCase):
         self.assertEqual(self.node(self.built, "orders/serializers.py")["build"], "reused")
         self.assertFalse(any(n["path"].endswith("core/http.py") for n in self.built["nodes"]))
 
-    def test_content_markers_connect_a_file_to_its_external_system(self):
-        edges = self.edges_between(self.built, "payments/gateway.py", "external:Payment gateway (HTTP)")
-        self.assertEqual([e["kind"] for e in edges], ["external"])
-
-    def test_branch_added_symbols_rank_first_among_members(self):
-        self.assertEqual(
-            self.node(self.built, "orders/services.py")["members"],
-            [
-                "+refund_order(order_id, amount, reason) Refund",
-                "+REFUND_WINDOW_DAYS",
-                "+place_order(customer_id, total, source) Order",
-            ],
+    def test_a_violation_is_named_on_stdout(self):
+        self.assertIn(
+            "violation  backend/shop/orders/models.py -> backend/shop/orders/services.py (models -> services): REFUND_WINDOW_DAYS",
+            self.stdout[2],
         )
 
     # ------------------------------------------------------------------ flows
@@ -108,55 +110,100 @@ class ShopExample(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                ("http", "request"),
+                ("http", "POST"),
                 ("fn", "refund_order"),
                 ("orm", "Order.objects.get"),
                 ("fn", "refund"),
-                ("http", "HTTP"),
+                ("http", "POST payments.example.com/v1/refunds"),
                 ("fn", "to_cents"),
                 ("orm", "Refund.objects.create"),
                 ("queue", "notify_customer (enqueue)"),
                 ("queue", "deliver"),
             ],
         )
-        http = next(s for s in flow["steps"] if s["call"] == "HTTP")
+        http = next(s for s in flow["steps"] if s["call"].startswith("POST payments"))
         self.assertEqual(http["wire"], "{charge, amount, reason}")
 
     def test_flows_that_touch_no_changed_module_are_dropped(self):
         labels = {f["label"] for f in self.built["flows"] if f["source"] == "python"}
-        self.assertEqual(labels, {"POST RefundView", "POST OrderView", "GET OrderView"})
+        self.assertEqual(labels, {"POST RefundView", "POST OrderView", "GET OrderView", RECONCILE})
+
+    def test_a_command_flow_crosses_the_port_to_its_only_implementation(self):
+        flow = next(f for f in self.built["flows"] if f["label"] == RECONCILE)
+        part = {key: value["label"] for key, value in flow["parts"].items()}
+        self.assertEqual(
+            [(part[s["f"]], part[s["t"]], s["kind"], s["call"]) for s in flow["steps"] if not s.get("ctl")],
+            [
+                ("nightly job", "reconcile_refunds.py", "cli", RECONCILE),
+                ("reconcile_refunds.py", "services.py", "fn", "run"),
+                ("services.py", "ledger.py", "fn", "unsettled"),
+                ("ledger.py", "sql_ledger.py", "impl", "SqlRefundLedger.unsettled"),
+                ("sql_ledger.py", "Postgres", "orm", "session.scalars"),
+                ("services.py", "services.py", "fn", "_is_paid_out"),
+                ("services.py", "gateway.py", "fn", "refund_status"),
+                ("gateway.py", "payment gateway", "http", "GET payments.example.com/v1/refunds/{refund_id}"),
+                ("services.py", "ledger.py", "fn", "settle"),
+                ("ledger.py", "sql_ledger.py", "impl", "SqlRefundLedger.settle"),
+                ("sql_ledger.py", "Postgres", "orm", "session.execute"),
+                ("sql_ledger.py", "Postgres", "orm", "session.commit"),
+            ],
+        )
+
+    def test_an_import_lands_on_the_deepest_module_it_names(self):
+        self.assertEqual(len(self.edges_between(self.built, "payments/services.py", "payments/gateway.py")), 1)
+        port = self.edges_between(self.built, "payments/services.py", "payments/__init__.py")
+        self.assertEqual([e["label"] for e in port], ["RefundLedger"])
+
+    # ------------------------------------------------------------------ data model
+
+    def test_the_data_model_compares_tables_with_the_merge_base(self):
+        tables = {t["name"]: t for t in self.built["data_model"]["tables"]}
+        self.assertEqual({name: t["status"] for name, t in tables.items()}, {"payments": "changed", "refund_entries": "new"})
+        payments = {c["name"]: c for c in tables["payments"]["columns"]}
+        self.assertEqual(payments["gateway_ref"]["status"], "renamed")
+        self.assertEqual(payments["gateway_ref"]["before"]["name"], "charge_ref")
+        self.assertEqual(payments["refunded_cents"]["status"], "added")
+        self.assertEqual(payments["id"]["status"], "same")
+        self.assertEqual([c["name"] for c in tables["refund_entries"]["constraints"]], ["ix_refund_entries_open"])
+
+    def test_a_migration_lists_its_operations_with_helpers_expanded(self):
+        [migration] = self.built["data_model"]["migrations"]
+        self.assertEqual((migration["revision"], migration["revises"]), ("0002_refund_entries", "0001_payments"))
+        self.assertEqual(
+            [operation.split()[0] for operation in migration["upgrade"]],
+            ["alter_column", "add_column", "create_table", "create_index"],
+        )
+        self.assertFalse([n for n in self.built["nodes"] if "alembic" in n["path"]])
+
+    def test_the_planned_table_is_shown_before_and_after_it_is_built(self):
+        self.assertEqual([(t["name"], t["plan"]) for t in self.built["data_model"]["planned"]], [("refund_entries", "built")])
+        self.assertEqual([(t["name"], t["plan"]) for t in self.plan_only["data_model"]["planned"]], [("refund_entries", None)])
+        self.assertEqual(self.plan_only["data_model"]["tables"], [])
+        [planned] = self.plan_only["data_model"]["planned"]
+        self.assertEqual([c["name"] for c in planned["constraints"]], ["ix_refund_entries_open"])
 
     # ------------------------------------------------------------------ plan overlay
+
+    def test_a_planned_deletion_is_neither_missing_nor_unplanned(self):
+        self.assertEqual(self.built["deletions"], [{"path": "backend/shop/payments/manual_refunds.py", "plan": "planned"}])
 
     def test_the_plan_overlay_names_the_unplanned_and_the_missing(self):
         status = {n["path"]: n["plan"] for n in self.built["nodes"] if n["plan"]}
         self.assertEqual(status["backend/shop/orders/money.py"], "unplanned")
         self.assertEqual(status["backend/shop/orders/emails.py"], "missing")
         self.assertEqual(status["web/app/src/refundButton.ts"], "planned")
-        self.assertEqual(sum(1 for s in status.values() if s == "planned"), 7)
+        self.assertEqual(sum(1 for s in status.values() if s == "planned"), 13)
 
     def test_the_plan_flows_travel_with_the_as_built_view(self):
         self.assertEqual([f["label"] for f in self.built["plan_flows"]], ["Refund an order"])
 
-    def test_findings_are_pinned_by_file_and_by_basename(self):
-        self.assertEqual(len(self.node(self.built, "orders/models.py")["findings"]), 1)
-        self.assertEqual(len(self.node(self.built, "orders/money.py")["findings"]), 1)
-        self.assertEqual(self.built["unmatched_findings"], [])
-
     # ------------------------------------------------------------------ plan only
 
-    def test_plan_only_draws_the_declared_files_with_their_planned_members(self):
-        self.assertFalse(any(n["build"] == "changed" for n in self.plan_only["nodes"]))
-        self.assertEqual(len(self.plan_only["nodes"]), 8)
-        self.assertEqual(
-            self.node(self.plan_only, "orders/services.py")["planned_members"],
-            ["+refund_order(order_id, amount, reason) Refund", "+REFUND_WINDOW_DAYS"],
-        )
-
-    def test_plan_only_relations_come_from_cross_references_and_never_point_up(self):
-        planned = self.edges_between(self.plan_only, "orders/services.py", "orders/models.py")
-        self.assertEqual([(e["kind"], e["label"]) for e in planned], [("planned", "Refund")])
-        self.assertEqual(self.edges_between(self.plan_only, "orders/models.py", "orders/services.py"), [])
+    def test_plan_only_has_the_planned_flows_and_no_code(self):
+        self.assertEqual({n["build"] for n in self.plan_only["nodes"]}, {"missing"})
+        self.assertEqual(self.plan_only["edges"], [])
+        self.assertEqual(self.plan_only["flows"], [])
+        self.assertEqual([f["label"] for f in self.plan_only["plan_flows"]], ["Refund an order"])
 
     # ------------------------------------------------------------------ typescript
 
@@ -193,6 +240,41 @@ class NoPlanNoTypeScript(unittest.TestCase):
             self.assertFalse(model["has_plan"])
             self.assertTrue(all(n["plan"] is None for n in model["nodes"]))
             self.assertEqual(model["slug"], "feature/add-refunds")
+
+    def test_sketches_and_slug_reach_the_page(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = build_shop_repo(Path(scratch) / "shop", install_typescript=False)
+            config = repo / "arch-lens.toml"
+            config.write_text(config.read_text().split("[typescript]")[0])
+            sketch = Path(scratch) / "idea.svg"
+            sketch.write_text('<?xml version="1.0"?><svg viewBox="0 0 9 9"><style>:root { --ink: red } __DATA__</style></svg>')
+            out, page = Path(scratch) / "model.json", Path(scratch) / "page.html"
+            completed = run_arch_lens(repo, "--slug", "my page", "--sketch", f"The idea={sketch}", "--json", str(out), "--out", str(page))
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            model = json.loads(out.read_text())
+            self.assertEqual(model["slug"], "my page")
+            self.assertEqual(model["sketches"][0]["title"], "The idea")
+            self.assertTrue(model["sketches"][0]["svg"].startswith("<svg"))
+            self.assertIn(":host { --ink", model["sketches"][0]["svg"])
+            self.assertEqual(page.read_text().count("my page"), 2)  # the title and the model, once each
+
+    def test_a_config_with_retired_keys_still_loads_and_says_so(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = build_shop_repo(Path(scratch) / "shop", install_typescript=False)
+            config = repo / "arch-lens.toml"
+            text = config.read_text().split("[typescript]")[0].replace("[[layers]]", '[[layers]]\ncolor = "#123456"', 1)
+            config.write_text(text + "[[externals]]\nlabel = 'Gateway'\nall = ['GATEWAY_URL']\n")
+            completed = run_arch_lens(repo, "--findings", "review.json", "--out", str(Path(scratch) / "page.html"))
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertIn("no longer used, ignored: [[externals]], layers.color", completed.stderr)
+            self.assertIn("--findings is no longer used", completed.stderr)
+
+    def test_a_missing_sketch_is_an_error(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = build_shop_repo(Path(scratch) / "shop", install_typescript=False)
+            completed = run_arch_lens(repo, "--sketch", "nope.svg")
+            self.assertEqual(completed.returncode, 2)
+            self.assertIn("sketch not found: nope.svg", completed.stderr)
 
 
 if __name__ == "__main__":

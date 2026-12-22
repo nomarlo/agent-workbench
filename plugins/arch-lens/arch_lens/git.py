@@ -34,11 +34,23 @@ class Git:
             f"no merge-base between HEAD and {' / '.join(candidates)}; pass --base <ref>"
         )
 
-    def changed_files(self, base_sha: str, include_untracked: bool = False) -> list[str]:
-        names = set(self.run("diff", "--name-only", base_sha).splitlines())
+    def changed_files(self, base_sha: str, include_untracked: bool = False) -> tuple[list[str], list[str]]:
+        """-> (present, deleted). A rename counts as a deletion and an addition, so a plan that
+        moves a file can be held to both halves."""
+        names = set(self.run("diff", "--name-only", "--no-renames", "-z", base_sha).split("\0"))
         if include_untracked:
-            names |= set(self.run("ls-files", "--others", "--exclude-standard").splitlines())
-        return sorted(name for name in names if (self.repo_root / name).exists())
+            names |= set(self.run("ls-files", "--others", "--exclude-standard", "-z").split("\0"))
+        present, deleted = [], []
+        for name in sorted(names - {""}):
+            (present if (self.repo_root / name).is_file() else deleted).append(name)
+        return present, deleted
+
+    def files_containing(self, text: str, ref: str | None = None) -> list[str]:
+        found = self.run("grep", "-l", "-z", "-F", "-e", text, *([ref] if ref else [])).split("\0")
+        return sorted(name.removeprefix(f"{ref}:") for name in found if name)
+
+    def show(self, ref: str, path: str) -> str:
+        return self.run("show", f"{ref}:{path}")
 
     def changed_line_ranges(self, base_sha: str, path: str) -> list[tuple[int, int]]:
         ranges = []
@@ -50,26 +62,6 @@ class Git:
             if length > 0:
                 ranges.append((start, start + length - 1))
         return ranges
-
-    def added_symbol_names(self, base_sha: str) -> dict[str, set[str]]:
-        """Names of the definitions the branch adds, per file: ranking them first keeps a
-        changed function from being crowded out of its class box by old constants."""
-        names_by_path: dict[str, set[str]] = {}
-        current = None
-        for line in self.run("diff", base_sha, "-U0").splitlines():
-            if line.startswith("+++ b/"):
-                current = line[6:]
-                continue
-            if current is None or not line.startswith("+"):
-                continue
-            symbol = re.match(
-                r"\+\s*(?:export )?(?:async )?(?:def|class|function|const|let) (\w+)"
-                r"|\+([A-Z][A-Z0-9_]{2,})\s*=",
-                line,
-            )
-            if symbol:
-                names_by_path.setdefault(current, set()).add(symbol.group(1) or symbol.group(2))
-        return names_by_path
 
     def describe(self) -> dict[str, str]:
         return {

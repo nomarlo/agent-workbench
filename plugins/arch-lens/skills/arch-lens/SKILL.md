@@ -1,12 +1,12 @@
 ---
 name: arch-lens
-description: Generate the Arch Lens page for the current branch — components in layer lanes from the real import/call graph, a class diagram, call-graph flows, layer violations, and a plan-vs-as-built overlay. Use when the user asks for an architecture view, diagram or "arch lens" of a branch or PR, when a design plan is ready for sign-off (plan-only view), or after implementing a planned change (as-built view to compare against the plan).
+description: Generate the Arch Lens page for the current branch — call-graph flows and data-model changes — and report its layer violations and how it differs from its plan (unplanned and missing files). Use when the user asks for an architecture view, diagram or "arch lens" of a branch or PR, when a design plan is ready for sign-off (plan-only view), or after implementing a planned change (as-built view to compare against the plan).
 ---
 
 # Arch Lens
 
-The page is **generated, never drawn**: every node, edge and flow comes from the code or
-from the plan. Do not hand-edit the HTML or invent boxes; if the picture is wrong, fix the
+The page is **generated, never drawn**: every flow and table comes from the code or
+from the plan. Do not hand-edit the HTML or invent steps; if the picture is wrong, fix the
 config (`arch-lens.toml`) or the plan and regenerate.
 
 ## Run it
@@ -25,13 +25,30 @@ Python 3.11+, stdlib only. TypeScript extraction also needs `node` and the works
 | Moment | Command |
 |---|---|
 | Plan ready, no code yet | `--plan docs/plans/<slug>.md --plan-only` |
-| Code written | `--plan docs/plans/<slug>.md` (Plan / As-built / Diff toggle) |
+| Code written | `--plan docs/plans/<slug>.md` |
 | Any branch, no plan | no flags |
-| After a review | add `--findings <file.json>` to pin findings on the nodes they name |
 
-The output goes to `.arch-lens/<slug>.html`; the last lines of stdout list every
-**unplanned** and **missing** file. Report those to the user: an unplanned file is scope the
+Also: `--slug <name>` sets the title and file name; `--sketch "Title=file.svg"` (repeatable)
+adds a hand-made SVG in its own tab, labelled as hand-made. Use it only for a drawing the
+user asked for or already has; it does not replace a generated view.
+
+The output goes to `.arch-lens/<slug>.html`; stdout lists every layer
+**violation** and every **unplanned** and **missing** file, deletions included, plus data-model warnings (models
+changed without a migration, two alembic heads) and any flow left out by `max_flows`. The page does not show the violations or the plan comparison, so report them to the user: an unplanned file is scope the
 plan did not declare, a missing one is a planned piece that was never built.
+
+## Someone else's branch or PR
+
+Do not switch the user's checkout. Use a worktree and name the base the PR targets:
+
+```bash
+git fetch origin <branch>
+git worktree add --detach <temp dir> FETCH_HEAD
+cd <temp dir> && PYTHONPATH="<plugin root>" python3 -m arch_lens --base origin/<target> --slug <name> --out <where the user wants it>
+git worktree remove <temp dir>
+```
+
+If the branch has no `arch-lens.toml`, pass the one from the user's checkout with `--config`.
 
 ## First run in a repository
 
@@ -42,15 +59,16 @@ guessing: `arch-lens.example.toml` next to this plugin's README documents every 
    with path globs and a `rank`. A dependency pointing to a lower rank is a violation.
    Leave `rank` out for a layer that legitimately goes both ways (task queues).
 2. `[python]` `root` and `packages`, or `[typescript]` `root` and `src_dir`.
-3. `[python.flows]`: the decorators and paths that mark entrypoints in this framework.
-4. Generate once and look at the result: files in the `other` lane mean a layer glob is
+3. `[python.flows]`: the decorators and paths that mark entrypoints in this framework, and
+   `[[python.flows.http_targets]]` to name the systems behind HTTP calls.
+4. Generate once and look at the result: participants in an `other` box mean a layer glob is
    missing; a flood of violations usually means the ranks are in the wrong order.
 
 ## Plans
 
 The plan format is in `docs/plan-format.md` of this plugin: a **Changes by layer** table
-of backticked paths, **Public interface** code blocks (each after the backticked path of
-the file it belongs to), and mermaid `sequenceDiagram` blocks for the planned flows.
+of backticked paths, mermaid `sequenceDiagram` blocks for the planned flows, and ORM classes
+in python blocks for the Data model tab.
 
 ## Publishing
 
