@@ -5,13 +5,12 @@
 **A generated architecture view of one git branch, set against the plan it was built from.**
 
 Hand-drawn architecture diagrams go stale the day they are drawn, and they show what the
-author thinks the code does. arch-lens draws the diagram *from* the code: the files a
-branch changed, the imports and calls between them, the flows through them. It also
-compares that picture with the plan written before the code, so a reviewer sees in one
-page what was built, what was built without being planned, and what was planned but never
-built.
+author thinks the code does. arch-lens draws the diagrams *from* the code: the flows that
+reach what a branch changed, and the tables it changes. It also compares the branch with
+the plan written before the code, and reports what was built without being planned, what was
+planned but never built, and which imports break the layer order.
 
-![Components: changed files in layer lanes, the plan overlay, a layer violation in red](docs/images/components.png)
+![Flows: a sequence diagram from the nightly job through the service to the database and the gateway](docs/images/flows.png)
 
 It is also a **Claude Code plugin**. The part worth borrowing may be the workflow rather
 than the tool: an agent generates the view at design sign-off from the plan alone,
@@ -25,23 +24,34 @@ missing file.
 
 | Tab | Where it comes from |
 |---|---|
-| **Components** | Changed files in lanes, one lane per layer. Edges are real imports (Python) or calls resolved by the type checker (TypeScript). An edge that points **up** the layer order is drawn red and counted as a violation. |
-| **Plan / As-built / Diff** | The plan's file table set against the branch: green = planned, amber = changed without being planned, red dashed = planned but absent. |
-| **Class diagram** | One class per file, grouped by layer, with members taken from the real signatures (branch-added symbols first). Generated as mermaid. |
-| **Flows** | Sequence diagrams walked from entrypoints (HTTP views, queue consumers) through the call graph, showing database queries, enqueues and outbound HTTP calls with their payload keys. The plan's own sequence diagrams appear next to them. |
-| **Contracts** | Every node's public surface: extracted members, or checker-printed TypeScript signatures. |
+| **Flows** | Sequence diagrams walked from entrypoints (HTTP routes, queue consumers, commands) through the call graph, across interfaces to their implementation, showing database queries, enqueues and outbound HTTP calls (`POST host/path`) with their payload keys. The plan's own sequence diagrams appear next to them. |
+| **Data model** | The tables a branch changes, column by column against the merge-base, and the operations of each migration it adds (SQLAlchemy and alembic). A plan's ORM classes are compared too. |
+| **Sketches** | Only with `--sketch`: hand-made SVGs next to the generated views, labelled as drawn by hand. |
 | **Overview** | A stable, hand-maintained C4 map of the system, from the config. |
 
-Review findings can be pinned onto the files they name (`--findings`).
+Every diagram zooms (buttons, ctrl/⌘ + wheel, Fit) and pans by dragging.
+
+## What it reports
+
+The plan comparison and the layer check are text, printed by every run and kept in `--json`:
+
+```
+[arch-lens] changed files 14 · flows 5 (+1 planned) · layer violations 1
+  violation  backend/shop/orders/models.py -> backend/shop/orders/services.py (models -> services): REFUND_WINDOW_DAYS
+[arch-lens] plan overlay: 1 unplanned, 1 missing, 1 deleted as planned
+  unplanned  backend/shop/orders/money.py
+  missing    backend/shop/orders/emails.py
+  deleted    backend/shop/payments/manual_refunds.py
+```
 
 <p>
-<img src="docs/images/flows.png" alt="Flows: a sequence diagram from the HTTP view through the service to the database, the gateway and the queue" width="49%">
-<img src="docs/images/plan-only.png" alt="Plan-only view: the files a plan declares, before any code exists" width="49%">
+<img src="docs/images/plan-only.png" alt="Plan-only view: the flow a plan draws, before any code exists" width="49%">
+<img src="docs/images/data-model.png" alt="Data model: the changed columns of two tables and the operations of the migration" width="49%">
 </p>
 
 ## Live examples
 
-**https://nomarlo.github.io/agent-workbench/arch-lens/**: [as-built with the plan overlay](https://nomarlo.github.io/agent-workbench/arch-lens/examples/add-refunds.html)
+**https://nomarlo.github.io/agent-workbench/arch-lens/**: [as-built](https://nomarlo.github.io/agent-workbench/arch-lens/examples/add-refunds.html)
 and [plan only](https://nomarlo.github.io/agent-workbench/arch-lens/examples/add-refunds-plan-only.html).
 Both are regenerated from the current code on every push to `main`.
 
@@ -54,10 +64,11 @@ open examples/shop/output/add-refunds.html
 ```
 
 The example is a toy shop: a layered Python backend and a TypeScript web client, plus a
-"refunds" feature branch with a plan. The branch has three planted problems for the page
-to find: a model that imports from the service layer (a layer violation), a helper file the
+"refunds" feature branch with a plan. The branch has three planted problems for
+arch-lens to find: a model that imports from the service layer (a layer violation), a helper file the
 plan never mentions (unplanned), and an email module the plan promised but nobody wrote
-(missing). The generated pages are also committed in
+(missing). It also has what the flows and the data model need to show something: a nightly
+job that reaches the database through an interface, and a migration. The generated pages are also committed in
 [`examples/shop/output/`](examples/shop/output/).
 
 ## Use it on your repository
@@ -74,7 +85,8 @@ cd /path/to/your/repo
 arch-lens                                          # the branch vs its merge-base
 arch-lens --plan docs/plans/my-feature.md          # + the plan overlay
 arch-lens --plan docs/plans/my-feature.md --plan-only   # before any code exists
-arch-lens --findings review.json                   # pin review findings on nodes
+arch-lens --sketch "The idea=docs/idea.svg"        # + a hand-made SVG (repeatable)
+arch-lens --slug my-feature                        # page title and file name
 ```
 
 The page lands in `.arch-lens/<slug>.html`: one self-contained file that loads mermaid and
@@ -89,9 +101,9 @@ documents every key. In short:
 - `[python]` / `[typescript]`: where the code lives and which packages are internal.
 - `[python.flows]`: what counts as an entrypoint in your framework (decorators, file
   paths, method names), and which calls are database, queue or HTTP hops.
-- `[[externals]]`: boundaries found by content, such as an HTTP client's base URL.
+- `[data_model]`: where SQLAlchemy models and alembic revisions live.
 
-The plan format (a file table, interface code blocks, mermaid sequence diagrams) is in
+The plan format (a file table, mermaid sequence diagrams, ORM classes) is in
 [`docs/plan-format.md`](docs/plan-format.md).
 
 ## As a Claude Code plugin
@@ -108,14 +120,12 @@ missing lists back to you, publishes the page when the host can, and writes an
 
 The workflow it was built for:
 
-1. **Design sign-off.** The plan exists and the code does not. `--plan-only` turns the
-   plan's file table and interface blocks into components, classes and planned flows, so
-   the reviewer approves a shape rather than prose.
+1. **Design sign-off.** The plan exists and the code does not. `--plan-only` shows the
+   plan's flows and tables, so the reviewer approves a shape rather than prose.
 2. **Implementation.** Nothing to do.
 3. **As-built.** `--plan` again on the finished branch. Every unplanned file is scope
    nobody agreed to, and every missing file is a promise that was not kept; both are
-   reported, not silently absorbed. Layer violations are counted.
-4. **Review.** Findings from human or agent reviewers are pinned on the nodes they name.
+   reported, not silently absorbed. Layer violations are listed.
 
 ## How it works
 
@@ -123,9 +133,13 @@ The workflow it was built for:
 extractors (per language)  ──►  model (schema/model.schema.json)  ──►  viewer (one HTML page)
 ```
 
-- **Python** (`arch_lens/python_extractor.py`): the stdlib `ast`, including relative
-  imports. Flows follow calls across modules, `self.` methods and `.send()`-style
-  enqueues, and recognise ORM and HTTP-client calls by configurable markers.
+- **Python** (`arch_lens/python_extractor.py`, `python_flows.py`): the stdlib `ast`,
+  including relative imports. Flows follow calls across modules, methods of typed
+  parameters and attributes, inherited methods, an abstract class to its implementation,
+  and `.send()`-style enqueues or published messages to their consumer. ORM and
+  HTTP-client calls are recognised by configurable markers.
+- **Data model** (`arch_lens/data_model.py`): the same `ast`, over the models at the
+  merge-base and now. Nothing is imported or run.
 - **TypeScript** (`arch_lens/extractors/typescript/extract.js`): the compiler API and its
   type checker, so a call through an interface (`method.confirmRefund`) resolves to the
   interface member and then fans out to every implementation.
@@ -136,15 +150,20 @@ Adding a language means writing one extractor that emits the model; see
 
 ## Limits, stated
 
-- Python flows follow statically resolvable calls. Dependency injection, dynamic
-  dispatch and framework indirections (a view handing off to a serializer's `save()`)
+- Python flows follow statically resolvable calls: a dependency is followed when its type is
+  written down. An interface with several implementations is followed only when the branch
+  changes some of them, and then through one, with a note naming the rest. Untyped
+  injection, dynamic dispatch and framework indirections (a view handing off to a serializer's `save()`)
   need `method_entries` in the config or a hand-written flow (`--extra-flows`).
-- Class-diagram members are extracted from text. That keeps it working on plan fragments
-  and on code the host interpreter cannot parse, at the cost of some precision.
-- Plan-only relations are inferred from symbol names shared between the planned files;
-  a common word can produce a false edge.
-- Big deltas make big pages. The "Changed + neighbours" filter and the TypeScript hub
-  threshold keep them readable, but a 300-file branch is not a diagram.
+- Flows stop at a depth and a number of steps; the deepest calls are the first to go, and the
+  page says so. It draws at most `max_flows` flows and names the ones left out.
+- The data model reads SQLAlchemy declarative classes and alembic only, not Django models.
+  Columns inherited from a mixin are not resolved, and a rename is a guess: one column
+  dropped and one added with the same definition.
+- The page has no component or class diagram. A generated one repeats the file list of the
+  diff; when a feature needs that picture, draw it and add it with `--sketch`.
+- The layer check covers the imports of the changed Python files and the resolved calls of
+  the TypeScript ones, not the whole repository.
 
 ## Development
 

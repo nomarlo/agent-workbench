@@ -15,7 +15,7 @@ tests and a live demo.
 
 | Plugin | What it does | Demo |
 |---|---|---|
-| [`arch-lens`](plugins/arch-lens) | Generated architecture view of a branch: components in layer lanes from the real import and call graph, layer violations, class diagram, call-graph flows, and a plan-vs-as-built overlay. | [live](https://nomarlo.github.io/agent-workbench/arch-lens/) |
+| [`arch-lens`](plugins/arch-lens) | Generated architecture view of a branch: call-graph flows, data-model changes, layer violations, and the files that differ from its plan. | [live](https://nomarlo.github.io/agent-workbench/arch-lens/) |
 | [`incident-anatomy`](plugins/incident-anatomy) | Interactive explainer of one incident: a step-by-step simulation of the mechanism over the real code lines, retained state, measured evidence, and the fixes as patches you can toggle. Every line is read from git, every fix must apply, every chart comes from a data file. | [live](https://nomarlo.github.io/agent-workbench/incident-anatomy/) |
 
 ## Install

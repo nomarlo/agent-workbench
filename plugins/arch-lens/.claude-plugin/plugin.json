@@ -1,7 +1,7 @@
 {
   "name": "arch-lens",
-  "version": "0.1.0",
-  "description": "Generated, plan-vs-as-built architecture views of a git branch: components in layer lanes, class diagram, call-graph flows, layer violations.",
+  "version": "0.2.0",
+  "description": "Generated, plan-vs-as-built architecture views of a git branch: call-graph flows, data-model changes, layer violations.",
   "author": { "name": "Noé López" },
   "homepage": "https://github.com/nomarlo/agent-workbench/tree/main/plugins/arch-lens",
   "repository": "https://github.com/nomarlo/agent-workbench",

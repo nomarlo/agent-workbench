@@ -1,43 +1,42 @@
 """Reading a plan written before the code exists.
 
-The plan is plain markdown with three optional parts (see docs/plan-format.md):
+The plan is plain markdown with optional parts (see docs/plan-format.md):
   - a "Changes by layer" table whose backticked paths are the files the plan will touch;
-  - a "Public interface" section whose fenced code blocks sketch the planned signatures,
-    each block attributed to the last backticked file path written before it;
   - fenced ```mermaid sequenceDiagram blocks anywhere: the planned flows.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from arch_lens.config import PlanConfig
-from arch_lens.members import members_of
 
 SOURCE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
-PATH_TOKEN = re.compile(r"`([^`\s]+\.(?:py|tsx?|jsx?))`")
-SEGMENT_COMMENT = re.compile(r"^\s*(?:#|//)\s*(\S+\.(?:py|tsx?|jsx?))\b")
-
-
-@dataclass
-class PlannedInterface:
-    members: list[str] = field(default_factory=list)
-    text: str = ""
+CAPTION_LENGTH = 80
+FILE_COLUMNS = {"file", "files", "path", "paths"}
+UNCHANGED_INTENT = re.compile(r"^(?:(?:none|unchanged|no changes?)\b|[—-]$)", re.I)
+DELETION_INTENT = re.compile(
+    r"^(?:deleted?|removed?|drop(?:ped)?)(?:\s+(?:the\s+)?(?:file|module|folder|directory)\b|\s*[:.;,—-]|\s*$)", re.I
+)
 
 
 @dataclass
 class Plan:
     path: Path
     files: set[str]
-    interface: dict[str, PlannedInterface]
+    deletions: set[str]
     flows: list[dict]
+    text: str = ""
 
 
 def same_file(path: str, planned: str) -> bool:
     """A planned piece with a directory matches on a path-segment suffix; a bare filename
-    matches on basename. `views/orders.py` and `serializers/orders.py` are two files."""
+    matches on basename. `views/orders.py` and `serializers/orders.py` are two files. A
+    trailing slash names everything under a folder."""
+    if planned.endswith("/"):
+        return path.startswith(planned) or f"/{planned}" in path
     if "/" in planned:
         return path == planned or path.endswith("/" + planned)
     return path.rsplit("/", 1)[-1] == planned
@@ -56,100 +55,80 @@ def _qualify(piece: str, layer_cell: str, prefixes: dict[str, str]) -> str:
     return piece
 
 
-def parse_files(text: str, config: PlanConfig) -> set[str]:
-    planned, in_table = set(), False
+def _table_rows(text: str, heading: str):
+    """(cells by column name, the raw line) for each row of the table under `heading`."""
+    in_section, columns = False, []
     for line in text.splitlines():
         if line.startswith("#"):
-            in_table = _heading_is(line, config.changes_heading)
+            in_section, columns = _heading_is(line, heading), []
             continue
-        if not (in_table and line.startswith("|")):
+        if not in_section or not line.lstrip().startswith("|") or re.match(r"^\s*\|[\s:|-]+$", line):
             continue
-        cells = line.split("|")
-        layer_cell = cells[1].strip().lower() if len(cells) > 2 else ""
-        for token in re.findall(r"`([^`]+)`", line):
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if not columns:
+            header = [cell.lower() for cell in cells]
+            if FILE_COLUMNS & set(header):
+                columns = header
+                continue
+        yield dict(zip(columns, cells)), cells[0].lower(), line
+
+
+def parse_changes(text: str, config: PlanConfig) -> tuple[set[str], set[str]]:
+    """-> (files the plan adds or edits, files or `folders/` it deletes). Only the file column is
+    read when the table names one: a path quoted in the prose of another column is a reference."""
+    planned: set[str] = set()
+    deleted: set[str] = set()
+    for row, layer_cell, line in _table_rows(text, config.changes_heading):
+        source = next((row[name] for name in row if name in FILE_COLUMNS), line)
+        intent = next((row[name] for name in ("change", "changes", "intent", "action") if name in row), "")
+        if UNCHANGED_INTENT.match(intent):
+            continue
+        is_deletion = bool(DELETION_INTENT.match(intent)) or layer_cell in ("delete", "deleted", "remove", "removed")
+        for token in re.findall(r"`([^`]+)`", source):
             for piece in re.split(r"[\s,]+", token):
                 piece = piece.strip("()+")
-                if piece.endswith(SOURCE_SUFFIXES):
-                    planned.add(_qualify(piece, layer_cell, config.prefixes))
-    return planned
-
-
-def parse_interface(text: str, config: PlanConfig, planned: set[str]) -> dict[str, PlannedInterface]:
-    interface: dict[str, PlannedInterface] = {}
-    in_section = in_fence = False
-    fence_lang, fence_lines, current = "", [], None
-
-    def attach(path_key: str | None, lang: str, lines: list[str]):
-        if not path_key or not lines:
-            return
-        as_path = path_key if path_key.endswith(SOURCE_SUFFIXES) else f"x.{'ts' if lang.startswith(('ts', 'js')) else 'py'}"
-        entry = interface.setdefault(path_key, PlannedInterface())
-        entry.members += [m for m in members_of(as_path, lines) if m not in entry.members]
-        entry.text += "\n" + "\n".join(lines)
-
-    def flush(lang: str, lines: list[str]):
-        segment_key, segment = current, []
-        for line in lines:
-            switch = SEGMENT_COMMENT.match(line)
-            if switch:
-                attach(segment_key, lang, segment)
-                segment_key, segment = switch.group(1), []
-                continue
-            segment.append(line)
-        attach(segment_key, lang, segment)
-
-    for line in text.splitlines():
-        if line.startswith("#") and not in_fence:
-            in_section = _heading_is(line, config.interface_heading)
-            continue
-        if not in_section:
-            continue
-        if line.startswith("```"):
-            if in_fence:
-                flush(fence_lang, fence_lines)
-                in_fence, fence_lines = False, []
-            else:
-                in_fence, fence_lang, fence_lines = True, line[3:].strip().lower(), []
-            continue
-        if in_fence:
-            fence_lines.append(line)
-            continue
-        tokens = PATH_TOKEN.findall(line)
-        if planned:
-            tokens = [
-                token for token in tokens
-                if any(same_file(path, token) or path.endswith(token) for path in planned)
-            ]
-        if tokens:
-            current = tokens[-1]
-    return interface
+                if piece.endswith(SOURCE_SUFFIXES) or (is_deletion and piece.endswith("/")):
+                    (deleted if is_deletion else planned).add(_qualify(piece, layer_cell, config.prefixes))
+    return planned, deleted
 
 
 def parse_flows(text: str) -> list[dict]:
-    flows, in_fence, fence_lines, heading = [], False, [], "flow"
+    """Each diagram is labelled by the one-line caption right above it, so several can share a
+    heading, else by the nearest heading."""
+    flows, fence, heading = [], None, "flow"
+    after_blank = True
+    paragraph: list[str] = []
     for line in text.splitlines():
-        if line.startswith("#") and not in_fence:
-            heading = line.lstrip("# ").strip()
-        if line.startswith("```"):
-            if in_fence:
-                body = "\n".join(fence_lines).strip()
-                if body.startswith("sequenceDiagram"):
-                    flows.append({"label": heading[:60], "mermaid": body, "source": "plan"})
-                in_fence, fence_lines = False, []
-            elif line[3:].strip().lower().startswith("mermaid"):
-                in_fence, fence_lines = True, []
-            continue
-        if in_fence:
-            fence_lines.append(line)
+        if fence is not None:
+            if not line.startswith("```"):
+                fence.append(line)
+                continue
+            body = "\n".join(fence).strip()
+            if body.startswith("sequenceDiagram"):
+                caption = paragraph[0].strip().rstrip(":").strip("*_ ") if len(paragraph) == 1 else ""
+                label = caption if 0 < len(caption) <= CAPTION_LENGTH else heading[:CAPTION_LENGTH]
+                flows.append({"label": label, "mermaid": body, "source": "plan"})
+            fence, paragraph = None, []
+        elif line.startswith("#"):
+            heading, paragraph = line.lstrip("# ").strip(), []
+        elif line.startswith("```"):
+            # any other fenced block is collected and dropped too: its lines are not prose
+            fence = []
+        elif line.strip():
+            if after_blank:
+                paragraph = []
+            paragraph.append(line)
+        after_blank = not line.strip()
     return flows
 
 
 def load_plan(path: Path, config: PlanConfig) -> Plan:
     text = path.read_text(encoding="utf-8", errors="replace")
-    files = parse_files(text, config)
+    files, deletions = parse_changes(text, config)
     return Plan(
         path=path,
         files=files,
-        interface=parse_interface(text, config, files),
+        deletions=deletions,
         flows=parse_flows(text),
+        text=text,
     )

@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/nomarlo/agent-workbench/plugins/arch-lens/schema/model.schema.json",
   "title": "arch-lens model",
-  "description": "What the viewer renders. `arch-lens --json` writes it; an extractor contributes nodes, edges and flows in this shape.",
+  "description": "What `arch-lens --json` writes. The page draws flows, data_model, sketches and overview; stdout reports nodes, edges, violations and deletions. An extractor contributes nodes, edges and flows in this shape.",
   "type": "object",
-  "required": ["project", "slug", "lanes", "nodes", "edges", "flows", "plan_flows", "plan_only", "has_plan", "violations", "unmatched_findings", "layer_colors", "overview"],
+  "required": ["project", "slug", "lanes", "nodes", "edges", "flows", "plan_flows", "plan_only", "has_plan", "violations", "overview", "dropped_flows", "deletions", "data_model", "sketches"],
   "properties": {
     "project": {"type": "string"},
     "slug": {"type": "string"},
@@ -15,20 +15,65 @@
     "plan": {"type": ["string", "null"]},
     "plan_only": {"type": "boolean"},
     "has_plan": {"type": "boolean"},
-    "lanes": {"type": "array", "items": {"type": "string"}, "description": "Lane order, top to bottom; every node.layer is one of these."},
-    "layer_colors": {"type": "object", "additionalProperties": {"type": "string"}},
+    "lanes": {"type": "array", "items": {"type": "string"}, "description": "Layer order, entrypoints first; every node.layer is one of these."},
     "violations": {"type": "integer"},
-    "unmatched_findings": {"type": "array", "items": {"type": "string"}},
     "nodes": {"type": "array", "items": {"$ref": "#/$defs/node"}},
     "edges": {"type": "array", "items": {"$ref": "#/$defs/edge"}},
     "flows": {"type": "array", "items": {"$ref": "#/$defs/flow"}},
     "plan_flows": {"type": "array", "items": {"$ref": "#/$defs/mermaidFlow"}},
-    "overview": {"type": "object", "properties": {"l1": {"type": "string"}, "l2": {"type": "string"}}}
+    "overview": {"type": "object", "properties": {"l1": {"type": "string"}, "l2": {"type": "string"}}},
+    "dropped_flows": {"type": "array", "items": {"type": "string"}, "description": "Labels of the flows past max_flows."},
+    "deletions": {"type": "array", "items": {
+      "type": "object",
+      "required": ["path", "plan"],
+      "properties": {"path": {"type": "string"}, "plan": {"enum": ["planned", "unplanned", "missing", null], "description": "missing: planned for deletion, still there."}}
+    }},
+    "sketches": {"type": "array", "items": {"type": "object", "required": ["title", "svg"], "properties": {"title": {"type": "string"}, "svg": {"type": "string"}}}},
+    "data_model": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/dataModel"}]}
   },
   "$defs": {
+    "dataModel": {
+      "type": "object",
+      "required": ["tables", "migrations", "planned", "notes", "warnings"],
+      "properties": {
+        "tables": {"type": "array", "items": {"$ref": "#/$defs/table"}, "description": "Merge-base against the working tree."},
+        "planned": {"type": "array", "items": {"$ref": "#/$defs/table"}, "description": "Merge-base against the plan's ORM classes."},
+        "notes": {"type": "array", "items": {"type": "object", "properties": {"heading": {"type": "string"}, "text": {"type": "string"}}}},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "migrations": {"type": "array", "description": "Oldest first.", "items": {
+          "type": "object",
+          "properties": {
+            "path": {"type": "string"}, "status": {"enum": ["added", "modified", "deleted"]},
+            "revision": {"type": "string"}, "revises": {"type": "string"}, "message": {"type": "string"},
+            "upgrade": {"type": "array", "items": {"type": "string"}}, "downgrade": {"type": "array", "items": {"type": "string"}}
+          }
+        }}
+      }
+    },
+    "table": {
+      "type": "object",
+      "required": ["name", "model", "path", "status", "plan", "columns", "constraints"],
+      "properties": {
+        "name": {"type": "string"}, "model": {"type": "string"}, "path": {"type": "string"}, "moved_from": {"type": ["string", "null"]},
+        "status": {"enum": ["new", "changed", "dropped"]},
+        "plan": {"enum": ["planned", "unplanned", "built", "missing", null]},
+        "columns": {"type": "array", "items": {
+          "type": "object",
+          "required": ["name", "status", "before", "after"],
+          "properties": {
+            "name": {"type": "string"}, "status": {"enum": ["added", "dropped", "changed", "renamed", "same"]},
+            "before": {"type": ["object", "null"]}, "after": {"type": ["object", "null"]}
+          }
+        }},
+        "constraints": {"type": "array", "items": {
+          "type": "object",
+          "properties": {"name": {"type": "string"}, "status": {"enum": ["added", "dropped", "changed"]}, "before": {"type": "string"}, "after": {"type": "string"}}
+        }}
+      }
+    },
     "node": {
       "type": "object",
-      "required": ["id", "path", "label", "layer", "group", "lang", "build", "plan", "members", "findings"],
+      "required": ["id", "path", "label", "layer", "group", "lang", "build", "plan"],
       "properties": {
         "id": {"type": "string"},
         "path": {"type": "string", "description": "Repo-relative path, or `external:<label>` for a boundary."},
@@ -38,11 +83,6 @@
         "lang": {"enum": ["py", "ts", "ext"]},
         "build": {"enum": ["changed", "reused", "missing", "external"]},
         "plan": {"enum": ["planned", "unplanned", "missing", null]},
-        "members": {"type": "array", "items": {"type": "string"}, "description": "UML-ish member lines: `+name(args) Return`, `-private()`, `+class X`, `+CONSTANT`."},
-        "planned_members": {"type": "array", "items": {"type": "string"}},
-        "findings": {"type": "array", "items": {"type": "string"}},
-        "contract": {"type": "array", "description": "Exports with checker-printed signatures (TypeScript extractor)."},
-        "functions": {"type": "array"},
         "ts": {"type": "object", "description": "TypeScript graph metadata: distance, hub, seed, viaPort, inDelta."}
       }
     },
@@ -52,7 +92,7 @@
       "properties": {
         "f": {"type": "string"},
         "t": {"type": "string"},
-        "kind": {"enum": ["import", "call", "port", "implements", "declared", "external", "planned"]},
+        "kind": {"enum": ["import", "call", "port", "implements", "declared"]},
         "label": {"type": "string"},
         "violation": {"type": "boolean"},
         "symbols": {"type": "array", "items": {"type": "object", "properties": {"symbol": {"type": "string"}, "count": {"type": "integer"}}}},
@@ -78,15 +118,16 @@
           "properties": {"label": {"type": "string"}, "layer": {"type": "string"}, "stereo": {"type": "string"}, "ext": {"type": "boolean"}, "side": {"enum": ["L", "R"]}}
         }},
         "order": {"type": "array", "items": {"type": "string"}},
+        "truncated": {"type": "boolean", "description": "Some calls past the step budget are not drawn; the deepest go first."},
         "steps": {"type": "array", "items": {
           "type": "object",
           "properties": {
             "f": {"type": "string"}, "t": {"type": "string"}, "call": {"type": "string"},
             "args": {"type": "array", "items": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}},
             "ret": {"type": "string"},
-            "kind": {"enum": ["fn", "http", "queue", "orm"]},
+            "kind": {"enum": ["fn", "http", "queue", "orm", "impl", "cli"]},
             "priv": {"type": "boolean"}, "wire": {"type": "string"},
-            "ctl": {"enum": ["alt", "else", "opt", "loop", "end", "note"], "description": "A control step (no arrow): opens or closes a mermaid block, or a note over f..t."},
+            "ctl": {"enum": ["alt", "else", "opt", "loop", "end", "note", "phase"], "description": "A control step (no arrow): opens or closes a mermaid block, a note over f..t, or a phase band named by text that lasts until the next one."},
             "text": {"type": "string"}
           }
         }}

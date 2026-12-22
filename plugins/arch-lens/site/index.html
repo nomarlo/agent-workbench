@@ -38,22 +38,22 @@ footer { margin-top:40px; padding-top:14px; border-top:1px solid var(--hairline)
 
   <div class="cards">
     <a class="card" href="examples/add-refunds.html">
-      <img src="images/components.png" alt="Components tab: changed files in layer lanes with one layer violation drawn in red">
-      <div><h2>As-built, with the plan overlay</h2>
-      <p>The finished branch: imports and calls, flows through the call graph, pinned review findings, Plan / As-built / Diff.</p></div>
+      <img src="images/flows.png" alt="Flows tab: a sequence diagram from the nightly job through the service to the database and the gateway">
+      <div><h2>As-built</h2>
+      <p>The finished branch: flows through the call graph next to the planned one, changed tables and migrations.</p></div>
     </a>
     <a class="card" href="examples/add-refunds-plan-only.html">
-      <img src="images/plan-only.png" alt="Plan-only view: the files the plan declares, drawn before any code exists">
+      <img src="images/plan-only.png" alt="Plan-only view: the flow the plan draws, before any code exists">
       <div><h2>Plan only, before any code</h2>
-      <p>What a reviewer approves at design sign-off: the declared files, planned interfaces and planned flows.</p></div>
+      <p>What a reviewer approves at design sign-off: the planned flows and the planned tables.</p></div>
     </a>
   </div>
 
-  <p>Three problems are planted in the branch for the page to find:</p>
+  <p>Three problems are planted in the branch. The generator names them in its output:</p>
   <ul>
-    <li><b>A layer violation.</b> <code>models.py</code> imports a constant from the service layer above it; the edge is red.</li>
-    <li><b>Unplanned.</b> <code>money.py</code> is not in the plan, so it is amber in Diff mode.</li>
-    <li><b>Missing.</b> The plan promises <code>emails.py</code>, but nobody wrote it; it is drawn red and dashed.</li>
+    <li><b>A layer violation.</b> <code>models.py</code> imports a constant from the service layer above it.</li>
+    <li><b>Unplanned.</b> <code>money.py</code> is not in the plan.</li>
+    <li><b>Missing.</b> The plan promises <code>emails.py</code>, but nobody wrote it.</li>
   </ul>
 
   <footer>Source, config reference and the Claude Code plugin: <a href="https://github.com/nomarlo/agent-workbench/tree/main/plugins/arch-lens">github.com/nomarlo/agent-workbench · plugins/arch-lens</a> · <a href="../">all tools</a> · MIT</footer>

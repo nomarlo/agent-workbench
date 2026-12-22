@@ -21,6 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SHOP = HERE / "shop"
 REPO_ROOT = HERE.parent
+DELETED_BY_THE_FEATURE = ["backend/shop/payments/manual_refunds.py"]
 
 
 def _git(repo: Path, *args: str):
@@ -39,6 +40,8 @@ def build_shop_repo(dest: Path, *, with_feature: bool = True, install_typescript
     if with_feature:
         _git(dest, "checkout", "-q", "-b", "feature/add-refunds")
         shutil.copytree(SHOP / "feature", dest, dirs_exist_ok=True)
+        for path in DELETED_BY_THE_FEATURE:
+            (dest / path).unlink()
         _git(dest, "add", "-A")
         _git(dest, "commit", "-q", "-m", "shop: refunds")
     if install_typescript and shutil.which("npm"):
@@ -79,8 +82,7 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
 
     runs = [
-        ("add-refunds.html", ["--plan", "docs/plans/add-refunds.md",
-                              "--findings", str(SHOP / "review-findings.json")]),
+        ("add-refunds.html", ["--plan", "docs/plans/add-refunds.md"]),
         ("add-refunds-plan-only.html", ["--plan", "docs/plans/add-refunds.md", "--plan-only"]),
     ]
     for name, extra in runs:

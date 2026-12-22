@@ -6,21 +6,20 @@
 name = "my-service"              # page title; default: the repository folder name
 base = "origin/main"             # the delta is measured against merge-base(base, HEAD);
                                  # default: origin/main, main, origin/master, master
-# exclude = [...]                # files never drawn; the default drops tests, migrations,
+# exclude = [...]                # files left out; the default drops tests, migrations,
                                  # build output, node_modules and stories
 
 # ------------------------------------------------------------------------------ layers
-# One lane per layer, top to bottom in this order. `rank` sets the allowed dependency
+# One box per layer in the flows, in this order. `rank` sets the allowed dependency
 # direction: an import or call from a lower rank to a higher one (or within one rank) is
-# fine; one that points to a lower rank is drawn red and counted as a layer violation.
-# A layer without `rank` is exempt. A file matching no layer lands in the `other` lane
-# (TypeScript files: in a lane named after their package). First match wins.
+# fine; one that points to a lower rank is reported as a layer violation.
+# A layer without `rank` is exempt. A file matching no layer belongs to `other`
+# (TypeScript files: to a layer named after their package). First match wins.
 
 [[layers]]
 name = "views"
 paths = ["**/views.py", "**/views/**", "**/urls.py"]
 rank = 0
-# color = "#2a78d6"              # optional; otherwise picked from a palette
 
 [[layers]]
 name = "services"
@@ -37,56 +36,80 @@ name = "tasks"                   # no rank: tasks call services and services enq
 paths = ["**/tasks.py", "**/tasks/**"]
 
 # ------------------------------------------------------------------------------ groups
-# Nodes are also tagged with a group (an app, a package, a bounded context), shown as a
-# badge and used as the class-diagram stereotype. The first capture group of the first
+# A file also belongs to a group (an app, a package, a bounded context): flows are looked
+# for in the groups the branch changes (see entry_scope). The first capture group of the first
 # matching regex wins; the default is the first path segment.
 [groups]
 patterns = ['^src/myapp/([a-z_]+)/']
-
-# ------------------------------------------------------------------------------ externals
-# A boundary found by file content: every changed file whose text matches ALL the regexes
-# gets an edge to one shared external node. Use it for HTTP clients and SDKs, where there is
-# no import to follow into the other system.
-[[externals]]
-label = "Payments API"
-all = ['PAYMENTS_BASE_URL']
 
 # ------------------------------------------------------------------------------ python
 [python]
 root = "src"                     # module names are relative to this folder
 packages = ["myapp"]             # top-level packages whose imports are internal
-ignore_imports = ["myapp.utils", "myapp.logging"]   # import prefixes never drawn
+ignore_imports = ["myapp.utils", "myapp.logging"]   # import prefixes left out of the layer check
 collapse_imports = []            # e.g. ["myapp.models"]: every import under the prefix
                                  # becomes one node for the package
+string_imports = ["include"]     # functions whose string argument is a module (Django urls)
 # stoplist_extra = ["Response"]  # call heads to ignore in flows, on top of the builtins
 
 [python.flows]
 # Flows are sequence diagrams walked from entrypoints through the AST call graph. An
 # entrypoint is a public function in a file matching entry_paths (top-level, or a method
 # named in entry_methods), or any function with a decorator containing one of
-# entry_decorators. Only entry files in the same group as a changed file are scanned, and
-# only flows that reach changed code are kept.
+# entry_decorators. In a file matching decorated_paths only the decorated functions count,
+# and in one matching command_paths only command_functions. Only flows that reach changed
+# code are kept. Calls are followed through typed parameters and attributes (`self._x`),
+# and from an abstract class to its implementation.
 entry_paths = ["**/views/*.py", "**/views.py", "**/tasks/*.py", "**/tasks.py"]
-entry_decorators = ["api_view", "route", "actor", "task"]
+decorated_paths = ["**/main.py", "**/api.py", "**/routes.py", "**/worker.py"]  # default: more
+entry_scope = "group"            # scan entry files in the groups of changed files, or "all"
+entry_decorators = ["api_view", "route", "actor", "task", "subscriber"]
 entry_methods = ["get", "post", "put", "patch", "delete"]
-queue_decorators = ["actor", "task"]         # consumers: their flows start at a queue
+command_paths = ["**/commands/*.py"]         # management commands and `python -m` modules
+command_functions = ["Command.handle", "main"]
+command_label = "operator"                   # who runs them
+queue_decorators = ["actor", "task", "subscriber"]  # consumers: their flows start at a queue
 queue_call_suffixes = [".send", ".delay"]    # `fn.send(...)` hops through the queue to fn
+publish_patterns = ['(?i)(publisher|broker)\.publish$']  # `publish(Message(...))` hops to the
+                                             # consumer that takes a Message
 queue_label = "queue"
 orm_markers = [".objects."]                  # calls drawn as database round trips
+# orm_patterns = [...]                       # the same by regex; the default covers custom
+                                             # managers and SQLAlchemy sessions
 db_label = "database"
-http_clients = ["requests.", "httpx."]       # a function calling these is an HTTP bridge;
+http_clients = ["requests.", "httpx.", "self._client."]  # a function calling these is an HTTP bridge;
 http_label = "external API"                  # a dict literal with 3+ string keys in it is
                                              # shown as the wire payload
 skip_paths = ["**/tracing.py"]               # plumbing never drawn as a participant
-max_depth = 6
-max_steps = 60
-max_flows = 8
+max_depth = 10                   # calls that cross a file; helpers in one file are free
+max_steps = 70                   # public steps drawn per flow; the deepest calls go first
+max_total_steps = 160            # with private helpers
+max_flows = 10                   # the page names the flows left out
+
+# Name the system behind an HTTP call, by a regex over the calling file's path or text:
+# [[python.flows.http_targets]]
+# label = "Payments API"
+# pattern = "PAYMENTS_BASE_URL"
+
+# Name who starts the flows of some files, instead of "client":
+# [[python.flows.triggers]]
+# paths = ["**/webhooks/**"]
+# label = "Payments API"
+# stereo = "webhook"
 
 # A method name that is an entrypoint only in some files (a serializer's create/update,
 # which the framework calls for the view):
 # [[python.flows.method_entries]]
 # paths = ["**/serializers/**"]
 # methods = ["create", "update"]
+
+# ------------------------------------------------------------------------------ data model
+# The Data model tab: SQLAlchemy models (classes with `__tablename__`) at the merge-base
+# against the working tree, and the alembic revisions the branch adds. Migrations are never
+# drawn as nodes.
+[data_model]
+models = ["**/*.py"]
+migrations = ["**/alembic/versions/*.py", "**/migrations/versions/*.py"]
 
 # ------------------------------------------------------------------------------ typescript
 # Needs node, and `typescript` installed in the workspace (arch-lens never installs it).
@@ -118,7 +141,6 @@ kind = "http"
 # ------------------------------------------------------------------------------ plan
 [plan]
 changes_heading = "Changes by layer"     # the table of files the plan will touch
-interface_heading = "Public interface"   # the section with planned signatures
 
 # Plans often write paths relative to one deployable (`orders/views.py`). When a key below
 # appears in the first column of the Changes table, its prefix is prepended.
